@@ -4,6 +4,7 @@ import AddStepMenu from '../components/automation/AddStepMenu.jsx';
 import StepCard, { WaitPill } from '../components/automation/StepCard.jsx';
 import { OptimizationCard, SafetyCard, StatsCard } from '../components/automation/WorkflowSidebar.jsx';
 import { defaultSettings, initialSteps } from '../data/automation.js';
+import { api } from '../lib/api.js';
 
 const snapshot = (steps, settings) => JSON.stringify({ steps, settings });
 const timeNow = () => new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
@@ -14,8 +15,36 @@ export default function AutomationPage() {
   const [published, setPublished] = useState(() => snapshot(initialSteps, defaultSettings));
   const [lastEdited, setLastEdited] = useState('09:32 AM');
   const [flash, setFlash] = useState(null);
+  const [saving, setSaving] = useState(false);
 
   const dirty = snapshot(steps, settings) !== published;
+
+  // Load workflow from backend, keeping seed fallback on error.
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const data = await api.automation.get();
+        if (!active || !data) return;
+
+        const nextSteps = Array.isArray(data.steps) ? data.steps : initialSteps;
+        const nextSettings =
+          data.settings && typeof data.settings === 'object'
+            ? { ...defaultSettings, ...data.settings }
+            : defaultSettings;
+
+        setSteps(nextSteps);
+        setSettings(nextSettings);
+        setPublished(snapshot(nextSteps, nextSettings));
+        if (data.lastEdited) setLastEdited(data.lastEdited);
+      } catch {
+        // Keep initial seed workflow if backend call fails.
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!flash) return undefined;
@@ -56,14 +85,32 @@ export default function AutomationPage() {
       },
     ]);
 
-  const saveDraft = () => {
-    setLastEdited(timeNow());
-    setFlash('Draft saved. Publish when you are ready to make it live.');
+  const saveDraft = async () => {
+    setSaving(true);
+    try {
+      await api.automation.saveDraft(steps, settings);
+      setLastEdited(timeNow());
+      setFlash('Draft saved. Publish when you are ready to make it live.');
+    } catch (err) {
+      setFlash(err?.message ?? 'Could not save draft. Please try again.');
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const publish = () => {
-    setPublished(snapshot(steps, settings));
-    setFlash(`Workflow published. ${steps.filter((s) => s.enabled).length} active steps are now live.`);
+  const publish = async () => {
+    setSaving(true);
+    try {
+      await api.automation.saveDraft(steps, settings);
+      await api.automation.publish();
+      setPublished(snapshot(steps, settings));
+      setLastEdited(timeNow());
+      setFlash(`Workflow published. ${steps.filter((s) => s.enabled).length} active steps are now live.`);
+    } catch (err) {
+      setFlash(err?.message ?? 'Could not publish workflow. Please try again.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -79,14 +126,15 @@ export default function AutomationPage() {
           <button
             type="button"
             onClick={saveDraft}
-            className="h-10 rounded-lg border border-slate-200 bg-white px-5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+            disabled={saving}
+            className="h-10 rounded-lg border border-slate-200 bg-white px-5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            Save draft
+            {saving ? 'Saving...' : 'Save draft'}
           </button>
           <button
             type="button"
             onClick={publish}
-            disabled={!dirty}
+            disabled={!dirty || saving}
             className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-500 px-5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-600 disabled:cursor-not-allowed disabled:bg-emerald-300"
           >
             <Play className="h-3.5 w-3.5" /> Publish workflow

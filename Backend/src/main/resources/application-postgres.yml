@@ -1,0 +1,14 @@
+# Use with: --spring.profiles.active=postgres
+# Works locally (docker compose) and on Railway, which provides the PG* variables automatically.
+
+spring:
+  datasource:
+    url: jdbc:postgresql://${PGHOST:localhost}:${PGPORT:5432}/${PGDATABASE:propsell}
+    username: ${PGUSER:propsell}
+    password: ${PGPASSWORD:propsell}
+
+propsell:
+  seed:
+    enabled: ${SEED_DEMO_DATA:false}
+  dev:
+    enabled: ${DEV_ENDPOINTS:false}

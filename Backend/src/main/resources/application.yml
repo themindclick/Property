@@ -1,0 +1,67 @@
+# Default profile: runs with NO setup. It uses an in memory H2 database that behaves like PostgreSQL,
+# loads demo data, and the AI "rules" agent (no API key). Data disappears when you stop the app.
+#
+# To use PostgreSQL, start with:  --spring.profiles.active=postgres  (see application-postgres.yml)
+
+spring:
+  application:
+    name: propsell-backend
+  datasource:
+    url: jdbc:h2:mem:propsell;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none        # Flyway creates the tables (src/main/resources/db/migration). Hibernate only reads and writes.
+    properties:
+      hibernate:
+        default_batch_fetch_size: 50
+  flyway:
+    enabled: true
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 6MB
+
+server:
+  port: ${PORT:8080}        # Railway sets PORT for you
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+propsell:
+  persistence: jpa           # jpa = SQL database (PostgreSQL, H2, MySQL...). memory = no database (tests).
+  timezone: Asia/Colombo
+  seed:
+    enabled: true            # fill an empty database with the demo data from the frontend
+  dev:
+    enabled: true            # WhatsApp simulator endpoint + unsigned webhooks. Set false in production!
+  cors:
+    allowedOrigins: ${CORS_ORIGINS:http://localhost:5173}
+  security:
+    apiKey: ${CRM_API_KEY:}  # empty = no key needed. Set it when you deploy.
+  uploads:
+    directory: ${UPLOAD_DIR:uploads}
+    publicBaseUrl: ${PUBLIC_BASE_URL:}
+  inbound:
+    async: true              # answer WhatsApp webhooks immediately, think in the background
+  automation:
+    scheduler:
+      enabled: ${FOLLOWUPS_ENABLED:false}
+      intervalMs: 60000
+  ai:
+    provider: ${AI_PROVIDER:rules}          # rules | anthropic
+    companyName: ${COMPANY_NAME:our property agency}
+    anthropic:
+      apiKey: ${ANTHROPIC_API_KEY:}
+      model: ${ANTHROPIC_MODEL:claude-sonnet-5-5}
+  whatsapp:
+    enabled: ${WHATSAPP_ENABLED:false}
+    phoneNumberId: ${WHATSAPP_PHONE_NUMBER_ID:}
+    accessToken: ${WHATSAPP_ACCESS_TOKEN:}
+    verifyToken: ${WHATSAPP_VERIFY_TOKEN:}
+    appSecret: ${WHATSAPP_APP_SECRET:}
