@@ -13,22 +13,43 @@ const nowTime = () =>
 
 const uid = (prefix) => `${prefix}${Date.now()}${Math.floor(Math.random() * 1000)}`;
 
+function isTempId(id) {
+  return typeof id === 'string' && id.startsWith('temp-');
+}
+
 function messageKey(m) {
-  return m?.id ?? `${m?.from ?? ''}|${m?.time ?? ''}|${m?.text ?? ''}`;
+  if (m?.id && !isTempId(m.id)) return `id:${m.id}`;
+  return `tmp:${m?.from ?? ''}|${(m?.text ?? '').trim()}|${m?.id ?? ''}`;
 }
 
 function mergeMessages(prevMessages = [], nextMessages = []) {
   if (!Array.isArray(nextMessages) || nextMessages.length === 0) return prevMessages;
 
+  const realIncoming = nextMessages.filter((m) => m?.id && !isTempId(m.id));
   const map = new Map();
+
   for (const m of prevMessages) {
+    // Replace optimistic message if backend already returned the same from+text message
+    if (isTempId(m?.id)) {
+      const matchedReal = realIncoming.find(
+        (r) =>
+          (r.from ?? 'agent') === (m.from ?? 'agent') &&
+          (r.text ?? '').trim() === (m.text ?? '').trim(),
+      );
+      if (matchedReal) {
+        map.set(`id:${matchedReal.id}`, matchedReal);
+        continue;
+      }
+    }
     map.set(messageKey(m), m);
   }
+
   for (const m of nextMessages) {
     const key = messageKey(m);
     const existing = map.get(key);
     map.set(key, existing ? { ...existing, ...m } : m);
   }
+
   return Array.from(map.values());
 }
 
@@ -67,6 +88,20 @@ function normalizeConversations(payload) {
     unread: Boolean(c.unread),
     aiActive: c.aiActive ?? c.aiEnabled ?? false,
   }));
+}
+
+function extractSavedMessage(saved, fallbackText) {
+  const candidate = saved?.message ?? saved?.data ?? saved;
+  if (candidate && typeof candidate === 'object' && (candidate.id || candidate.text)) {
+    return {
+      from: 'agent',
+      text: fallbackText,
+      time: nowTime(),
+      status: 'sent',
+      ...candidate,
+    };
+  }
+  return null;
 }
 
 export default function InboxPage() {
@@ -137,12 +172,10 @@ export default function InboxPage() {
     [filter, query, requestedId],
   );
 
-  // Initial load + filter/search changes
   useEffect(() => {
     fetchLatest({ silent: false });
   }, [fetchLatest]);
 
-  // Live background polling while tab is visible + immediate sync on tab focus
   useEffect(() => {
     const tick = () => {
       if (document.visibilityState === 'visible') {
@@ -168,7 +201,6 @@ export default function InboxPage() {
     };
   }, [fetchLatest]);
 
-  // Opening a chat marks it as read locally and on the backend once per session.
   useEffect(() => {
     if (!activeId || !active) return;
     if (active.unread) {
@@ -227,12 +259,11 @@ export default function InboxPage() {
     }
   };
 
-  // Any agent-sent message is a human override, so the AI pauses automatically.
   const sendAgentMessage = async (text) => {
     const body = text.trim();
     if (!body || !active) return;
 
-    const tempId = uid('m');
+    const tempId = `temp-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const wasAiActive = active.aiActive;
 
     update(activeId, (c) => ({
@@ -260,10 +291,11 @@ export default function InboxPage() {
 
     try {
       const saved = await api.conversations.send(activeId, body);
-      if (saved?.id) {
+      const savedMsg = extractSavedMessage(saved, body);
+      if (savedMsg) {
         update(activeId, (c) => ({
           ...c,
-          messages: c.messages.map((m) => (m.id === tempId ? { ...m, ...saved } : m)),
+          messages: c.messages.map((m) => (m.id === tempId ? { ...m, ...savedMsg } : m)),
         }));
       }
       await fetchLatest({ silent: true });
