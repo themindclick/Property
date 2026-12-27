@@ -6,10 +6,50 @@ import ConversationList from '../components/inbox/ConversationList.jsx';
 import { conversations as initialConversations } from '../data/inbox.js';
 import { api } from '../lib/api.js';
 
+const POLL_INTERVAL_MS = 3000;
+
 const nowTime = () =>
   new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
 const uid = (prefix) => `${prefix}${Date.now()}${Math.floor(Math.random() * 1000)}`;
+
+function messageKey(m) {
+  return m?.id ?? `${m?.from ?? ''}|${m?.time ?? ''}|${m?.text ?? ''}`;
+}
+
+function mergeMessages(prevMessages = [], nextMessages = []) {
+  if (!Array.isArray(nextMessages) || nextMessages.length === 0) return prevMessages;
+
+  const map = new Map();
+  for (const m of prevMessages) {
+    map.set(messageKey(m), m);
+  }
+  for (const m of nextMessages) {
+    const key = messageKey(m);
+    const existing = map.get(key);
+    map.set(key, existing ? { ...existing, ...m } : m);
+  }
+  return Array.from(map.values());
+}
+
+function conversationSignature(list = []) {
+  return list
+    .map((c) => {
+      const msgs = Array.isArray(c.messages) ? c.messages : [];
+      const lastMsg = msgs[msgs.length - 1];
+      return [
+        c.id,
+        c.unread ? 1 : 0,
+        c.aiActive ?? c.aiEnabled ? 1 : 0,
+        c.preview ?? '',
+        c.time ?? '',
+        msgs.length,
+        lastMsg?.id ?? '',
+        lastMsg?.text ?? '',
+      ].join('~');
+    })
+    .join('||');
+}
 
 function normalizeConversations(payload) {
   const list = Array.isArray(payload)
@@ -36,7 +76,11 @@ export default function InboxPage() {
   const [filter, setFilter] = useState('all');
   const [mobileChatOpen, setMobileChatOpen] = useState(Boolean(params.get('chat')));
   const [drawerOpen, setDrawerOpen] = useState(false);
+
   const markedReadRef = useRef(new Set());
+  const isPollingRef = useRef(false);
+  const lastSigRef = useRef('');
+  const requestSeqRef = useRef(0);
 
   const requestedId = params.get('chat');
   const activeId = items.some((c) => c.id === requestedId) ? requestedId : items[0]?.id;
@@ -47,24 +91,82 @@ export default function InboxPage() {
     [],
   );
 
-  // Load conversations from backend, keeping seed fallback on error.
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
+  const fetchLatest = useCallback(
+    async ({ silent = false } = {}) => {
+      if (isPollingRef.current && silent) return;
+      const seq = ++requestSeqRef.current;
+      isPollingRef.current = true;
+
       try {
         const data = await api.conversations.list(filter, query.trim());
-        const normalized = normalizeConversations(data);
-        if (!cancelled && normalized.length > 0) {
-          setItems(normalized);
-        }
+        const incoming = normalizeConversations(data);
+        if (seq !== requestSeqRef.current || incoming.length === 0) return;
+
+        setItems((prev) => {
+          const prevById = new Map(prev.map((c) => [c.id, c]));
+          const merged = incoming.map((inc) => {
+            const existing = prevById.get(inc.id);
+            if (!existing) return inc;
+
+            const mergedMessages = mergeMessages(existing.messages, inc.messages);
+            const isCurrentlyOpen = inc.id === requestedId || inc.id === prev[0]?.id;
+            const shouldStayRead = markedReadRef.current.has(inc.id) && isCurrentlyOpen;
+
+            return {
+              ...existing,
+              ...inc,
+              unread: shouldStayRead ? false : inc.unread,
+              messages: mergedMessages,
+              activity: inc.activity.length > 0 ? inc.activity : existing.activity,
+            };
+          });
+
+          const nextSig = conversationSignature(merged);
+          if (nextSig === lastSigRef.current) {
+            return prev;
+          }
+          lastSigRef.current = nextSig;
+          return merged;
+        });
       } catch {
-        // Keep current/seed items if backend is unavailable or returns empty.
+        // Keep current/seed items on transient Render errors.
+      } finally {
+        isPollingRef.current = false;
       }
-    })();
-    return () => {
-      cancelled = true;
+    },
+    [filter, query, requestedId],
+  );
+
+  // Initial load + filter/search changes
+  useEffect(() => {
+    fetchLatest({ silent: false });
+  }, [fetchLatest]);
+
+  // Live background polling while tab is visible + immediate sync on tab focus
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState === 'visible') {
+        fetchLatest({ silent: true });
+      }
     };
-  }, [filter, query]);
+
+    const timerId = window.setInterval(tick, POLL_INTERVAL_MS);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchLatest({ silent: true });
+      }
+    };
+    const onFocus = () => fetchLatest({ silent: true });
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [fetchLatest]);
 
   // Opening a chat marks it as read locally and on the backend once per session.
   useEffect(() => {
@@ -119,6 +221,7 @@ export default function InboxPage() {
 
     try {
       await api.conversations.setAi(activeId, nextActive);
+      await fetchLatest({ silent: true });
     } catch {
       // Keep optimistic state if backend call fails.
     }
@@ -163,6 +266,7 @@ export default function InboxPage() {
           messages: c.messages.map((m) => (m.id === tempId ? { ...m, ...saved } : m)),
         }));
       }
+      await fetchLatest({ silent: true });
     } catch {
       // Keep optimistic message if backend call fails.
     }
